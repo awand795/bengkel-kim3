@@ -108,3 +108,38 @@ cd "../Bengkel-Kim3-Security"; npm run dev -- --port 3500
    docker push awandadarkotech/webfleet-mastertruck:latest
    ssh -i "C:\Users\awand\Downloads\awanda.pem" -p 8822 -o StrictHostKeyChecking=no awanda@52.77.133.95 "docker pull awandadarkotech/webfleet-mastertruck:latest && docker stop webfleet-mastertruck || true && docker rm webfleet-mastertruck || true && docker run -d --name webfleet-mastertruck --restart unless-stopped -p 3000:80 awandadarkotech/webfleet-mastertruck:latest && sleep 2 && curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000"
    ```
+
+---
+
+## 7. Rencana Migrasi Foto Security (`ms_foto`) ke AWS S3 via DarkoSync (Tanpa Rebuild APK)
+
+> [!IMPORTANT]
+> - **DarkoSync** (`94.237.69.119:8081` / UI `:5173`) sudah dilengkapi fitur upload S3 & query token `/api/s3/v1/photo` (dijadwalkan deploy pukul `23:00`). **DILARANG mengedit source code DarkoSync (`dashboard db compare custom`)** kecuali user meminta.
+> - **JANGAN ubah atau rebuild APK Production** karena sudah dipakai client. Seluruh migrasi dilakukan dari backend API Builder (`sch_sync.api_endpoints`).
+> - **WAJIB test di Environment DEV (`/kim3/security/*`) terlebih dahulu** menggunakan APK **DarkoGate Dev** (branch `develop` di `bengkel_kim3_security_app`), baru setelah sukses & disetujui user diterapkan ke **Production (`/mastertruck/security/*`)**.
+
+### Kredensial & Kontrak S3 DarkoSync
+- **S3 API Token**: `ds3_086d24a0f6ef5062c753c8574f3f7906e8e5cd12df49456a`
+- **Endpoint S3**:
+  - Upload: `POST /api/s3/v1/upload`
+  - View Image (untuk `NetworkImage` APK): `GET /api/s3/v1/photo?folder=...&fileName=...&token=ds3_086d24a0f6ef5062c753c8574f3f7906e8e5cd12df49456a`
+
+### Langkah Kerja untuk AI Agent Berikutnya
+
+#### Tahap 1: Konfigurasi & Test di DEV (`/kim3/security/*`)
+1. Cek kolom baru fitur S3 pada tabel `sch_sync.api_endpoints` di database `data_setting_sync` (`127.0.0.1:8832` via SSH `94.237.69.119`).
+2. Update endpoint **`/kim3/security/add-foto`** (`connection_id = 1790050800000`):
+   - Aktifkan `enable_file_upload = true`, `file_param_name = 'foto_data'`, dan arahkan target upload ke **S3** menggunakan token `ds3_086d24a0f6ef5062c753c8574f3f7906e8e5cd12df49456a` dengan folder dinamis per kunjungan/environment (misal `dev/security/{{kunjungan_id}}` atau sesuai konvensi setting DarkoSync).
+   - Pada SQL `INSERT INTO sch_pos.ms_foto (..., foto_data, ...)`, simpan **nama file / S3 key-nya saja** di kolom `foto_data` (bukan base64/hex lagi).
+3. Update endpoint **`/kim3/security/foto-kunjungan`** (`connection_id = 1790050800000`):
+   - SQL **WAJIB backward-compatible** agar foto lama di `ms_foto` (hex `\x...` / base64) dan foto baru (nama file / key S3) sama-sama tampil di APK tanpa ubah APK:
+     - Jika `LEFT(foto_data, 2) = '\x'` → konversi ke `'data:image/jpeg;base64,' || REPLACE(encode(decode(SUBSTRING(foto_data FROM 3), 'hex'), 'base64'), E'\n', '')`.
+     - Jika `foto_data LIKE 'data:%'` atau `foto_data LIKE 'http%'` → kembalikan apa adanya.
+     - Selain itu (nama file / key S3) → rakit URL `http://94.237.69.119:8081/api/s3/v1/photo?folder=...&fileName=...&token=ds3_086d24a0f6ef5062c753c8574f3f7906e8e5cd12df49456a` (pastikan URL-nya merespons HTTP `200` image JPEG saat diuji `curl`).
+4. Uji coba end-to-end dengan user menggunakan **DarkoGate Dev** (`/kim3/*` → `dba_dev_pos`):
+   - Check-In + upload foto → pastikan di `dba_dev_pos` (`sch_pos.ms_foto.foto_data`) hanya tersimpan nama file / key, foto benar-benar masuk ke AWS S3, dan di **Riwayat Keluar → Detail Memo Keluar** foto tampil normal.
+
+#### Tahap 2: Terapkan ke PRODUCTION (`/mastertruck/security/*`) Setelah DEV Sukses & Di-Approve
+1. Salin konfigurasi upload S3 & query `CASE WHEN` yang sama ke **`/mastertruck/security/add-foto`** dan **`/mastertruck/security/foto-kunjungan`** (pastikan `connection_id` tetap `1789369839047` untuk `bengkeldarkopos` dan folder S3 terpisah dari Dev, misal `prod/security/{{kunjungan_id}}`).
+2. Verifikasi `curl` pada `/mastertruck/security/foto-kunjungan` untuk kunjungan lama (masih `\x` hex → tetap muncul base64) dan kunjungan baru (S3 → URL `http://94.237.69.119:8081/api/s3/v1/photo?...` merespons `200`).
+
